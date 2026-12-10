@@ -2,13 +2,13 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.2（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.3（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
 - 交互式安装，自定义面板主机名称（不修改系统 hostname）。
 - 自动识别 SSH 监听端口、日志后端及可用的防火墙工具。
-- 已有 Fail2ban 时仅安装或更新管理工具，不覆盖其封禁规则、数据库或服务状态。
+- 已有 Fail2ban 时可选择仅更新面板（模式1），或应用推荐 SSH 策略（模式2，默认）；模式2 会备份原配置并保留已有白名单、过滤器、日志后端及动作。
 - 支持多个 Jail 的状态查看、当前封禁、历史异常认证统计。
 - `ban live` 提供每 5 秒刷新、自适应终端大小的彩色监控；区分事件发生时间与检测时间。
 - 手动封禁、解封、重载均需交互确认。
@@ -16,7 +16,7 @@
 ## 支持环境
 
 - Debian 12/13、Ubuntu 22.04/24.04：目标环境，需 systemd、Python 3 和 root 权限。
-- PVE、飞牛 fnOS：仅在已有 Fail2ban 时安装管理面板，不自动部署底层防护。
+- PVE、飞牛 fnOS：需已有 Fail2ban；模式2仅对已运行的 sshd Jail 应用策略，保留 PVE Web 等其他 Jail。
 
 v1.0.1 已有 VPS 实际运行反馈；不同发行版、递增封禁及重启恢复尚未全面实机验证。建议先在非关键机器测试，保留当前 SSH 会话及服务商控制台访问能力。
 
@@ -39,7 +39,7 @@ bash -n install-ban.sh && bash install-ban.sh
 
 ## 手动更新
 
-重复执行上面的下载、校验和安装步骤即可。已安装 Fail2ban 的服务器只更新 `ban` 面板和面板名称配置，保留原有规则及封禁记录，不自动重载或重启 Fail2ban。
+重复执行上面的下载、校验和安装步骤即可。已安装 Fail2ban 的服务器会询问安装模式。**只更新面板请明确输入 1**；直接回车选择 2，将备份并应用推荐 SSH 策略，另需确认。
 
 ```bash
 ban version
@@ -73,11 +73,11 @@ ban live
 - 历史数据库保留参数：730 天。
 - 仅针对确认的 SSH TCP 端口创建防护规则，不修改 SSH 认证方式或清空现有防火墙规则。
 
-已有 Fail2ban 不会被强制切换至这些参数。
+已有 Fail2ban 选择模式1时不修改参数；模式2应用以下说明。
 
 ## 修改封禁策略
 
-对于本工具新安装的 SSH 防护，编辑 `/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local`。修改前备份配置；已有自定义规则请先确认对应 Jail 的配置位置。
+全新安装编辑 `/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local`；已有 Fail2ban 选择模式2后优先编辑 `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local`。修改前备份配置；已有自定义规则请先确认对应 Jail 的配置位置。
 
 - `maxretry`：失败计数阈值。
 - `findtime`：统计窗口。
@@ -89,6 +89,26 @@ ban live
 
 执行 `ban reload` 并确认后检查语法、重载配置，再用 `ban` 查看。已封禁 IP 的时长不保证立即改变。完整说明也可通过 `ban help` 查看。
 
+## 已有 Fail2ban：安装模式与恢复
+
+- `1`：仅安装或更新面板，不触碰 Fail2ban。
+- `2`（回车默认）：针对**已运行的 sshd Jail**应用推荐策略，保留原有 SSH 监听端口配置、日志后端、过滤器及防火墙动作；已有白名单默认保留，可追加固定可信地址。不会将原有全端口动作自动改成按端口动作。若原 sshd Jail 未运行或持久数据库不可确认，停止应用；可重新运行选择模式1，或先人工修复。
+- `0`：取消。
+
+模式2不安装软件、不刷新 APT。若全局数据库保留时间不足730天，会单独询问是否延长（默认是），该参数涉及所有 Jail；不会缩短较长的现有设置。原历史数据库不被清空，但已经过期清理的记录无法恢复。
+
+安装时先显示计划并确认，再创建独立覆盖文件 `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local`（如选择延长全局保留时间，另写入 `/etc/fail2ban/fail2ban.d/zz-xiaoz-ban-history.local`）。先检查配置语法和合并结果，再定向重载 `sshd`，检查运行参数。如发现更高优先级配置覆盖或其他配置变化，会停止并尝试恢复。
+
+备份在 `/root/ban-policy-backup-日期时间/`，包含原配置快照、本次改动的文件及恢复程序。安装结束显示实际恢复命令：
+
+```bash
+ls -dt /root/ban-policy-backup-*/
+# 将下方路径换为安装时显示的真实备份目录
+python3 /root/ban-policy-backup-具体时间/restore.py
+```
+
+恢复需要确认，仅恢复该次管理覆盖文件及该次修改的全局保留参数；若文件已经被后续修改，拒绝直接覆盖。恢复会定向重启 sshd Jail（不是 sshd 服务），可能短暂影响防火墙封禁；不回滚数据库，不保证恢复已经变化的封禁期限或已清理的历史。保留 SSH 会话和服务商控制台。全新安装没有原有 Fail2ban 配置可恢复。
+
 ## 文件位置
 
 | 路径 | 用途 |
@@ -98,6 +118,9 @@ ban live
 | `/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local` | 新安装 SSH Jail |
 | `/etc/fail2ban/fail2ban.d/99-xiaoz-ban-history.local` | 新安装历史保留参数 |
 | `/etc/fail2ban/filter.d/sshd.local` | 新安装采用 systemd 后端时的日志匹配配置 |
+| `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local` | 模式2 SSH 策略覆盖 |
+| `/etc/fail2ban/fail2ban.d/zz-xiaoz-ban-history.local` | 模式2可选全局历史保留覆盖 |
+| `/root/ban-policy-backup-*` | 模式2原配置与恢复程序 |
 | `/root/ban-backup-*` | 已有面板及配置备份（若存在） |
 
 ## 问题反馈

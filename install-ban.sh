@@ -1,5 +1,5 @@
 #!/bin/bash
-# XiaoZ Ban Security Monitor v1.0.2 - standalone installer
+# XiaoZ Ban Security Monitor v1.0.3 - standalone installer
 set -euo pipefail
 umask 077
 if [ "$(id -u)" != 0 ]; then echo "请以 root 执行" >&2; exit 1; fi
@@ -8,11 +8,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/ban.py" <<'XIAOZ_BAN_PANEL_PY'
 #!/usr/bin/python3
-# XiaoZ Ban Security Monitor v1.0.2
+# XiaoZ Ban Security Monitor v1.0.3
 import argparse, collections, datetime as dt, gzip, glob, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, unicodedata
 from pathlib import Path
 
-VERSION='1.0.2'
+VERSION='1.0.3'
 CONF=Path('/etc/xiaoz-ban/panel.json')
 F2B='fail2ban-client'
 COLOR='NO_COLOR' not in os.environ and (sys.stdout.isatty() or os.environ.get('FORCE_COLOR')=='1')
@@ -361,7 +361,7 @@ def choose(jails,j):
     if len(jails)==1: return jails[0]
     raise RuntimeError('请明确指定 Jail：'+', '.join(jails))
 def help_text():
-    print('''Ban Security Monitor v1.0.2
+    print('''Ban Security Monitor v1.0.3
   ban                     完整中文面板
   ban live                自适应实时监控（5秒刷新）
   ban history             安装前原始认证日志统计（SSH / PVE Web）
@@ -378,7 +378,8 @@ def help_text():
   配置：/etc/xiaoz-ban/panel.json（面板名称，不更改系统主机名）
   原有 Fail2ban 配置：/etc/fail2ban/''')
     print('\n◆ 如何修改封禁策略')
-    managed=Path('/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local')
+    managed=Path('/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local')
+    if not managed.is_file(): managed=Path('/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local')
     if managed.is_file():
         print('  编辑配置（nano 或 vi）：nano '+str(managed))
     else:
@@ -397,6 +398,12 @@ def help_text():
     print('  倍率以 bantime 为基准；修改首次时长时请同步调整倍率和上限。')
     print('  修改前备份配置；修改后执行 ban reload（确认后检查语法并重载）。')
     print('  执行 ban 查看当前参数；已封禁 IP 的时长不保证随新策略立即改变。')
+    print('\n◆ 恢复应用推荐策略前的原配置')
+    print('  查看备份：ls -dt /root/ban-policy-backup-*/')
+    print('  恢复：python3 /root/ban-policy-backup-具体时间/restore.py')
+    print('  请使用安装结束时给出的实际路径。恢复仅处理该次策略覆盖文件。')
+    print('  恢复将定向重启 sshd Jail（不是 SSH 服务），可能短暂影响封禁。')
+    print('  不回滚数据库，不保证恢复已到期封禁或已清理历史。')
 def confirm(msg): return sys.stdin.isatty() and input(msg+' [y/N]：').strip().lower() in ('y','yes')
 def main():
     p=argparse.ArgumentParser(add_help=False); p.add_argument('command',nargs='?',default='show'); p.add_argument('args',nargs='*'); ns=p.parse_args()
@@ -454,6 +461,7 @@ import datetime, ipaddress, json, os, re, shutil, subprocess, sys, tempfile, tim
 import readline  # Protect the prompt and support editable terminal input.
 from pathlib import Path
 from ban import ssh_info, execute, out, ip
+import policy
 
 PANEL=Path('/usr/local/bin/ban'); CONF=Path('/etc/xiaoz-ban/panel.json'); FDIR=Path('/etc/fail2ban'); JAIL=FDIR/'jail.d/99-xiaoz-ban-ssh.local'; DB=FDIR/'fail2ban.d/99-xiaoz-ban-history.local'; FILTER=FDIR/'filter.d/sshd.local'; TAG='XiaoZ Ban Security Monitor'
 
@@ -512,7 +520,7 @@ def main():
         try: default=json.loads(CONF.read_text()).get('name') or default
         except (ValueError,OSError): pass
     print('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-    print('  XiaoZ · Ban Security Monitor v1.0.2')
+    print('  XiaoZ · Ban Security Monitor v1.0.3')
     print('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
     print('系统：'+release.get('PRETTY_NAME','Linux'))
     name=ask(f'主机名称：[{default}]（回车为默认）：') or default
@@ -520,10 +528,24 @@ def main():
     print('面板名称：'+name+'（不修改系统 hostname）')
     ports,sshconf=ssh_info(); print('SSH 实际识别监听端口：'+(','.join(map(str,sorted(ports))) or '未确认'))
     print('SSH 默认认证：密码 '+','.join(sshconf.get('passwordauthentication',['未知']))+' / 密钥 '+','.join(sshconf.get('pubkeyauthentication',['未知'])))
+    policy_backup=None
     if existing:
         if not shutil.which('fail2ban-client'): raise RuntimeError('Fail2ban 包已安装但命令不可用，请修复后重试')
-        print('检测到已有 Fail2ban：仅安装/更新管理面板，不启动、重载或修改已有规则。')
-        print(out('fail2ban-client','status') or '现有服务状态不可读；面板安装后仍需自行检查服务。')
+        print('检测到已有 Fail2ban。')
+        print(out('fail2ban-client','status') or '现有服务状态不可读；仅模式1可在未运行时安装面板。')
+        print('\n◆ 请选择安装模式')
+        print('  [1] 保留原有防护配置，仅安装/更新 ban 面板')
+        print('  [2] 应用推荐 SSH 防护策略（备份原配置，保留原白名单并可追加）')
+        print('  [0] 取消安装')
+        while True:
+            choice=ask('请输入选项 [1/2/0]（回车默认 2）：') or '2'
+            if choice in ('1','2','0'): break
+            print('请输入 1、2 或 0。')
+        if choice=='0': print('已取消'); return
+        if choice=='2':
+            policy_backup=policy.apply(ask,yes,ports)
+            if policy_backup is None: return
+        else: print('仅安装/更新管理面板，不启动、重载或修改已有规则。')
     else:
         if vendor: raise RuntimeError('PVE/fnOS 未安装 Fail2ban：为避免影响厂商系统，本版不自动安装其底层防护。请先针对系统部署 Fail2ban。')
         if FDIR.exists() and any(p.is_file() or p.is_symlink() for p in FDIR.rglob('*')): raise RuntimeError('发现残留 /etc/fail2ban 配置，拒绝覆盖；请先人工检查')
@@ -578,7 +600,7 @@ def main():
         if yes('先刷新 APT 软件包索引（不升级系统）', default=True): run('apt-get','update')
         validate_apt(pkgs)
         # Stage the disabled jail before package installation, because package scripts may start Fail2ban.
-        text='''# Managed by XiaoZ Ban installer v1.0.2
+        text='''# Managed by XiaoZ Ban installer v1.0.3
 [sshd]
 enabled = false
 filter = sshd[mode=normal,publickey=any]
@@ -635,7 +657,7 @@ usedns = no
                 subprocess.run(['systemctl','disable','fail2ban'],check=False)
             print('安装防护失败：已将新建 Jail 设为禁用并尝试停止服务。已安装软件及配置保留供检查；未自动卸载。',file=sys.stderr)
             raise
-    # Panel backup and installation; existing Fail2ban config is not changed.
+    # Panel backup and installation; separate policy transaction may already have completed.
     if PANEL.exists() or CONF.exists():
         b=Path('/root')/('ban-backup-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')); b.mkdir(mode=0o700)
         for p in (PANEL,CONF):
@@ -647,9 +669,226 @@ usedns = no
     print('\n安装完成：/usr/local/bin/ban')
     run(str(PANEL),'help')
     if existing and not active('fail2ban'): print('注意：原有 Fail2ban 未运行，安装器没有改变其服务状态。')
-    print('请输入 ban；如刚安装防护，请保持本会话并另开 SSH 窗口测试。')
+    if policy_backup:
+        print('\n本次原配置备份：'+str(policy_backup))
+        print('恢复本次修改前配置：python3 '+str(policy_backup/'restore.py'))
+        print('恢复须确认；仅还原本次覆盖文件及本次修改的全局历史保留参数，不回滚封禁数据库。')
+    print('请输入 ban；如刚安装防护或应用策略，请保持本会话并另开 SSH 窗口测试。')
 if __name__=='__main__':
     try: main()
-    except (RuntimeError,OSError,subprocess.CalledProcessError,KeyboardInterrupt) as e: print('安装停止：'+str(e),file=sys.stderr); sys.exit(1)
+    except (RuntimeError,OSError,ValueError,subprocess.SubprocessError,KeyboardInterrupt) as e: print('安装停止：'+str(e),file=sys.stderr); sys.exit(1)
 XIAOZ_BAN_INSTALL_PY
+cat > "$work/policy.py" <<'XIAOZ_BAN_POLICY_PY'
+#!/usr/bin/python3
+"""Existing Fail2ban policy transaction and offline recovery helper."""
+import ast, datetime, hashlib, ipaddress, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+FDIR=Path('/etc/fail2ban')
+BACKUP_ROOT=Path('/root')
+SSH=FDIR/'jail.d/zz-xiaoz-ban-policy.local'
+DB=FDIR/'fail2ban.d/zz-xiaoz-ban-history.local'
+TAG='# Managed by XiaoZ Ban policy'
+MULT='1 144 1008 2016 4032 8064 16128 32256 52560'
+ENV={**os.environ,'LC_ALL':'C','LANG':'C'}
+
+def call(*args):
+    p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace',env=ENV,timeout=90)
+    if p.returncode: raise RuntimeError('命令失败：'+' '.join(args)+'\n'+p.stdout+p.stderr)
+    return p.stdout.strip()
+def run(*args):
+    print(call(*args))
+def cfg():
+    a=[]
+    for l in call('fail2ban-client','-d').splitlines():
+        try: x=ast.literal_eval(l)
+        except (SyntaxError,ValueError): continue
+        if isinstance(x,list): a.append(x)
+    if not a: raise RuntimeError('无法解析 Fail2ban 配置')
+    return a
+
+def get(j,k): return call('fail2ban-client','get',j,k)
+def names():
+    s=call('fail2ban-client','status'); m=re.search(r'Jail list:[ \t]*([^\n]*)',s)
+    if m: return [x.strip() for x in m[1].split(',') if x.strip()]
+    if re.search(r'Number of jail:\s*0\b',s): return []
+    raise RuntimeError('无法解析已运行 Jail')
+def purge():
+    s=call('fail2ban-client','get','dbpurgeage'); m=re.search(r'(\d+)\s*seconds',s)
+    if not m and s.isdecimal(): return int(s)
+    if not m: raise RuntimeError('无法读取数据库保留时间')
+    return int(m[1])
+def db_enabled():
+    for l in call('fail2ban-client','get','dbfile').splitlines():
+        v=re.sub(r'^\s*(?:`-|\|-)?\s*','',l).strip().strip("'\"")
+        if v.startswith('/') and Path(v).is_file(): return True
+    return False
+
+def white_token(v):
+    try: return str(ipaddress.ip_network(v,strict=False))
+    except ValueError:
+        # Preserve simple DNS names already configured, not new arbitrary input.
+        if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.?',v): return v
+        raise RuntimeError('现有白名单含自定义语法，停止自动合并：'+v)
+def disk_white(c):
+    return [white_token(str(v)) for x in c if x[:3]==['set','sshd','addignoreip'] for v in x[3:]]
+def runtime_white():
+    s=get('sshd','ignoreip'); a=re.findall(r'^\s*(?:\|-|`-)\s*(\S+)\s*$',s,re.M)
+    if not a and not re.search(r'no (?:ip|address)|not ignor|are ignored:\s*$',s,re.I): raise RuntimeError('无法安全解析现有白名单：'+s)
+    return [white_token(v) for v in a]
+def allowed_change(x,global_change):
+    return ((x[:2]==['set','sshd'] and len(x)>2 and (x[2] in ('maxretry','findtime','bantime','addignoreip','ignoreself') or str(x[2]).startswith('bantime.'))) or (global_change and x[:2]==['set','dbpurgeage']))
+def unchanged(c,global_change): return [x for x in c if not allowed_change(x,global_change)]
+def settings(c): return {x[2]:x[3] for x in c if x[:2]==['set','sshd'] and len(x)==4}
+def seconds(x):
+    return int(call('fail2ban-client','--str2sec',str(x)))
+def validate_new(before,after,whitelist,db_new):
+    if unchanged(before,db_new is not None)!=unchanged(after,db_new is not None): raise RuntimeError('发现非预期配置变化（其他 Jail 或 SSH 动作/过滤器），拒绝重载')
+    p=settings(after)
+    for k,v in {'maxretry':5,'findtime':86400,'bantime':600,'bantime.maxtime':31536000,'bantime.rndtime':0}.items():
+        if k not in p or seconds(p[k])!=v: raise RuntimeError('覆盖配置未生效：'+k)
+    if str(p.get('bantime.increment')).lower()!='true' or str(p.get('bantime.overalljails')).lower()!='false' or float(p.get('bantime.factor',0))!=1 or str(p.get('bantime.multipliers','')).split()!=MULT.split(): raise RuntimeError('递增封禁配置未生效或被更高优先级文件覆盖')
+    if not set(whitelist)<=set(disk_white(after)): raise RuntimeError('白名单覆盖校验失败')
+    if db_new is not None:
+        v=[x[2] for x in after if x[:2]==['set','dbpurgeage'] and len(x)==3]
+        if not v or seconds(v[-1])!=db_new: raise RuntimeError('数据库保留配置被覆盖')
+def read(p):
+    if not os.path.lexists(p): return None
+    if p.is_symlink() or not p.is_file(): raise RuntimeError('配置不是普通文件：'+str(p))
+    return p.read_bytes()
+def put(p,data):
+    if p.parent.is_symlink() or p.is_symlink(): raise RuntimeError('拒绝修改软链接配置：'+str(p))
+    if data is None:
+        p.unlink(missing_ok=True); return
+    p.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix='.'+p.name+'-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'wb') as f: f.write(data)
+        os.chmod(tmp,0o644); os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+def digest(data): return hashlib.sha256(data).hexdigest() if data is not None else None
+
+def backup_plan(changes,old_purge,new_purge):
+    b=BACKUP_ROOT/('ban-policy-backup-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')); b.mkdir(mode=0o700)
+    # Snapshot is for manual inspection; recovery changes only the managed files.
+    shutil.copytree(FDIR,b/'fail2ban',symlinks=True,ignore=shutil.ignore_patterns('*.sqlite','*.sqlite3','*.sqlite3-*','*.db','*.sock'))
+    records=[]
+    for i,(p,data) in enumerate(changes.items()):
+        old=read(p)
+        if old is not None and not old.startswith(TAG.encode()): raise RuntimeError('发现非本项目的同名覆盖文件：'+str(p))
+        if old is not None: (b/f'{i}.before').write_bytes(old)
+        (b/f'{i}.after').write_bytes(data)
+        records.append({'path':str(p),'before':digest(old),'after':digest(data),'mode':p.stat().st_mode & 0o777 if old is not None else None})
+    (b/'manifest.json').write_text(json.dumps({'files':records,'old_purge':old_purge,'new_purge':new_purge},indent=2)+'\n')
+    shutil.copy2(__file__,b/'restore.py'); os.chmod(b/'restore.py',0o700)
+    print('原配置备份：'+str(b)); return b
+
+def load_plan(b):
+    m=json.loads((b/'manifest.json').read_text()); rows=[]
+    for i,r in enumerate(m['files']):
+        p=Path(r['path'])
+        if p not in (SSH,DB): raise RuntimeError('非法备份路径')
+        old=(b/f'{i}.before').read_bytes() if r['before'] is not None else None
+        new=(b/f'{i}.after').read_bytes()
+        if digest(old)!=r['before'] or digest(new)!=r['after']: raise RuntimeError('备份校验失败')
+        rows.append((p,old,new,r['mode']))
+    return m,rows
+
+def restore_files(rows):
+    for p,old,new,mode in rows:
+        put(p,old)
+        if old is not None: os.chmod(p,mode)
+def rollback(b,automatic=False):
+    m,rows=load_plan(b)
+    if not automatic:
+        for p,old,new,_ in rows:
+            if read(p)!=new: raise RuntimeError('覆盖文件已被后续修改或恢复，拒绝覆盖：'+str(p)+'；请人工对比 '+str(b/'fail2ban'))
+        if 'sshd' not in names(): raise RuntimeError('sshd Jail 未运行，请先人工检查；未修改配置')
+        if m['new_purge'] is not None and purge()!=m['new_purge']: raise RuntimeError('全局历史保留参数已被后续修改，请先人工检查')
+        if input('确认恢复本次应用前的配置（仅涉及本次覆盖文件，可能影响后续封禁；[y/N]）：').strip().lower() not in ('y','yes'): print('已取消'); return
+    try:
+        restore_files(rows)
+        run('fail2ban-client','-t')
+        if m['new_purge'] is not None: run('fail2ban-client','set','dbpurgeage',str(m['old_purge']))
+        # Targeted restart restores defaults on versions that retain omitted options after reload.
+        # No --unban flag; existing bans are not intentionally deleted.
+        run('fail2ban-client','reload','--restart','sshd')
+        run('fail2ban-client','status','sshd')
+        print('原配置已恢复。请用 ban 检查策略；已有封禁期限和已清理历史不保证回到过去。')
+    except BaseException:
+        print('恢复未完成，请保留 SSH 会话并检查 '+str(b),file=sys.stderr)
+        if not automatic:
+            try:
+                for p,_,new,_ in rows: put(p,new)
+                run('fail2ban-client','-t')
+                if m['new_purge'] is not None: run('fail2ban-client','set','dbpurgeage',str(m['new_purge']))
+                run('fail2ban-client','reload','--restart','sshd')
+            except BaseException as e: print('恢复前状态也未能重新应用：'+str(e),file=sys.stderr)
+        raise
+
+def apply(ask,yes,ports):
+    if 'sshd' not in names(): raise RuntimeError('已有 Fail2ban 但 sshd Jail 未运行；为避免改动其他服务，请选择模式1或先人工启用 sshd')
+    if not ports: raise RuntimeError('未确认实际 SSH 监听端口，拒绝自动应用')
+    if not db_enabled(): raise RuntimeError('未确认持久化数据库已启用，不能安全应用递增策略')
+    before=cfg(); old_purge=purge(); current_white=runtime_white(); original_white=list(dict.fromkeys(disk_white(before)+current_white))
+    whitelist=list(dict.fromkeys(original_white+['127.0.0.0/8','::1/128']))
+    print('\n当前 SSH 防护：')
+    for k,label in [('maxretry','失败阈值'),('findtime','统计窗口（秒）'),('bantime','初始封禁（秒）'),('actions','动作')]: print('  '+label+'：'+get('sshd',k))
+    print('  实际 SSH 监听端口：'+','.join(map(str,sorted(ports))))
+    print('  保留现有 SSH Jail 的端口、日志后端、过滤器及防火墙动作（可能包含自定义或全端口动作）。')
+    print('  原白名单（默认保留）：'+(' '.join(original_white) or '无'))
+    conn=os.environ.get('SSH_CONNECTION','').split(); current=None
+    if conn:
+        try: current=ipaddress.ip_address(conn[0])
+        except ValueError: pass
+    if current:
+        print('当前 SSH 来源：'+str(current)+'。请保留当前会话及服务商控制台。')
+        if yes('将当前 SSH 来源加入长期白名单（固定可信地址才建议）'): whitelist.append(white_token(str(current)))
+    more=ask('其他可信 IP/CIDR 白名单（空格分隔，回车保留原白名单）：')
+    for v in more.split():
+        try:
+            n=ipaddress.ip_network(v,strict=True)
+            if n.prefixlen==0: raise ValueError()
+            whitelist.append(str(n))
+        except ValueError: raise RuntimeError('白名单无效或过宽：'+v)
+    whitelist=list(dict.fromkeys(whitelist)); new_purge=None
+    if old_purge<63072000:
+        print('当前数据库保留：'+str(old_purge)+'秒；延长到730天会影响所有 Jail 的历史保留（不改变其他 Jail 封禁策略）。')
+        if yes('将全局历史保留延长至730天',default=True): new_purge=63072000
+    print('\n应用计划：仅统一 sshd 封禁参数，原配置保留；原白名单保留，可追加。')
+    print('  24小时5次；10分钟→24小时→7天→14天→28天→56天→112天→224天→365天')
+    print('  白名单：'+' '.join(whitelist))
+    print('  数据库保留：'+str(new_purge if new_purge is not None else old_purge)+'秒；不删除现有数据库。')
+    print('  不安装软件、不刷新 APT、不修改其他 Jail；将定向重载 sshd。')
+    if not yes('确认备份原配置并应用推荐 SSH 策略',default=True): print('已取消'); return None
+    text=f'''{TAG} v1.0.3\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
+    changes={SSH:text.encode()}
+    if new_purge is not None: changes[DB]=(TAG+' v1.0.3\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
+    b=backup_plan(changes,old_purge,new_purge); started=False
+    try:
+        for p,data in changes.items(): put(p,data)
+        run('fail2ban-client','-t'); validate_new(before,cfg(),whitelist,new_purge)
+        started=True
+        if new_purge is not None: run('fail2ban-client','set','dbpurgeage',str(new_purge))
+        run('fail2ban-client','reload','sshd')
+        if any(get('sshd',k)!=str(v) for k,v in [('maxretry',5),('findtime',86400),('bantime',600)]): raise RuntimeError('运行时策略检查失败')
+        if not set(whitelist)<=set(runtime_white()): raise RuntimeError('运行时白名单检查失败')
+        if new_purge is not None and purge()!=new_purge: raise RuntimeError('运行时数据库保留检查失败')
+        run('fail2ban-client','status','sshd')
+    except BaseException:
+        try:
+            if started: rollback(b,automatic=True)
+            else: restore_files(load_plan(b)[1]); print('未重载，已恢复磁盘配置。')
+        except BaseException as e: print('自动恢复失败：'+str(e)+'；备份：'+str(b),file=sys.stderr)
+        raise
+    print('推荐 SSH 策略已应用；真实封禁效果仍需验证。')
+    print('恢复原配置：python3 '+str(b/'restore.py'))
+    return b
+
+if __name__=='__main__':
+    try:
+        if os.geteuid()!=0 or not sys.stdin.isatty(): raise RuntimeError('请在 root 交互式终端执行')
+        rollback(Path(__file__).resolve().parent)
+    except (Exception,KeyboardInterrupt) as e: print('停止：'+str(e),file=sys.stderr); sys.exit(1)
+XIAOZ_BAN_POLICY_PY
 /usr/bin/python3 "$work/install.py"

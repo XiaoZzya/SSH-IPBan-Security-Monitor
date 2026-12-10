@@ -32,9 +32,25 @@ sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 ```
 ## 一键安装 / 升级
 
+### 海外直连（GitHub 官方源）
+
+适用于海外服务器或能够正常访问 GitHub 的网络环境。
+
 ```bash
-curl -fL https://github.com/XiaoZzya/SSH-IPBan-Security-Monitor/releases/download/v1.0.8/install-ban.sh -o install-ban.sh && bash install-ban.sh
+curl -fL https://github.com/XiaoZzya/SSH-IPBan-Security-Monitor/releases/latest/download/install-ban.sh -o install-ban.sh && bash install-ban.sh
 ```
+
+### 国内加速（GitHub Proxy）
+
+适用于中国大陆服务器，解决 GitHub 下载缓慢或连接超时的问题。
+
+```bash
+curl -fL https://v4.gh-proxy.org/https://github.com/XiaoZzya/SSH-IPBan-Security-Monitor/releases/latest/download/install-ban.sh -o install-ban.sh && bash install-ban.sh
+```
+
+> [!NOTE]
+> 国内加速使用第三方 GitHub 代理服务，建议优先使用官方源。
+> 两种方式均用于下载最新正式发布版本，支持全新安装及已有版本升级。
 
 请先检查脚本内容，确认来源可信。校验文件用于检查下载完整性，不是独立的发布者签名。
 

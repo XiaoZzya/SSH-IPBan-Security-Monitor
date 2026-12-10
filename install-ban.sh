@@ -1,5 +1,5 @@
 #!/bin/bash
-# XiaoZ Ban Security Monitor v1.0.1 - standalone installer
+# XiaoZ Ban Security Monitor v1.0.2 - standalone installer
 set -euo pipefail
 umask 077
 if [ "$(id -u)" != 0 ]; then echo "请以 root 执行" >&2; exit 1; fi
@@ -8,11 +8,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/ban.py" <<'XIAOZ_BAN_PANEL_PY'
 #!/usr/bin/python3
-# XiaoZ Ban Security Monitor v1.0.1
+# XiaoZ Ban Security Monitor v1.0.2
 import argparse, collections, datetime as dt, gzip, glob, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, unicodedata
 from pathlib import Path
 
-VERSION='1.0.1'
+VERSION='1.0.2'
 CONF=Path('/etc/xiaoz-ban/panel.json')
 F2B='fail2ban-client'
 COLOR='NO_COLOR' not in os.environ and (sys.stdout.isatty() or os.environ.get('FORCE_COLOR')=='1')
@@ -361,7 +361,7 @@ def choose(jails,j):
     if len(jails)==1: return jails[0]
     raise RuntimeError('请明确指定 Jail：'+', '.join(jails))
 def help_text():
-    print('''Ban Security Monitor v1.0.1
+    print('''Ban Security Monitor v1.0.2
   ban                     完整中文面板
   ban live                自适应实时监控（5秒刷新）
   ban history             安装前原始认证日志统计（SSH / PVE Web）
@@ -372,10 +372,31 @@ def help_text():
   ban status              Fail2ban原始状态
   ban log                 实时日志（Ctrl+C退出）
   ban reload              检查并重载已有配置（需确认）
+  ban version             查看工具版本
   ban help                完整帮助
   多个 Jail 时，手动封禁/解封必须明确指定 Jail。
   配置：/etc/xiaoz-ban/panel.json（面板名称，不更改系统主机名）
   原有 Fail2ban 配置：/etc/fail2ban/''')
+    print('\n◆ 如何修改封禁策略')
+    managed=Path('/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local')
+    if managed.is_file():
+        print('  编辑配置（nano 或 vi）：nano '+str(managed))
+    else:
+        print('  已有自定义 Fail2ban：先定位对应 Jail 的 .local 配置，不覆盖原规则。')
+        print('  配置目录：/etc/fail2ban/jail.local 和 /etc/fail2ban/jail.d/')
+    print('  以下为本工具新安装的默认参数示例（现有规则可能不同）：')
+    print('    maxretry = 5            # 失败计数阈值')
+    print('    findtime = 24h          # 统计窗口')
+    print('    bantime = 10m           # 首次封禁时长')
+    print('    bantime.increment = true  # 启用递增封禁')
+    print('    bantime.factor = 1')
+    print('    bantime.multipliers = 1 144 1008 2016 4032 8064 16128 32256 52560')
+    print('    bantime.maxtime = 365d    # 最长封禁')
+    print('    bantime.rndtime = 0       # 不添加随机时长')
+    print('  默认预设：10分钟→24小时→7天→14天→28天→56天→112天→224天→365天')
+    print('  倍率以 bantime 为基准；修改首次时长时请同步调整倍率和上限。')
+    print('  修改前备份配置；修改后执行 ban reload（确认后检查语法并重载）。')
+    print('  执行 ban 查看当前参数；已封禁 IP 的时长不保证随新策略立即改变。')
 def confirm(msg): return sys.stdin.isatty() and input(msg+' [y/N]：').strip().lower() in ('y','yes')
 def main():
     p=argparse.ArgumentParser(add_help=False); p.add_argument('command',nargs='?',default='show'); p.add_argument('args',nargs='*'); ns=p.parse_args()
@@ -430,6 +451,7 @@ XIAOZ_BAN_PANEL_PY
 cat > "$work/install.py" <<'XIAOZ_BAN_INSTALL_PY'
 #!/usr/bin/python3
 import datetime, ipaddress, json, os, re, shutil, subprocess, sys, tempfile, time
+import readline  # Protect the prompt and support editable terminal input.
 from pathlib import Path
 from ban import ssh_info, execute, out, ip
 
@@ -438,7 +460,14 @@ PANEL=Path('/usr/local/bin/ban'); CONF=Path('/etc/xiaoz-ban/panel.json'); FDIR=P
 def ask(s):
     try: return input(s).strip()
     except EOFError: raise RuntimeError('需要交互式终端；请先下载脚本，再执行 bash install-ban.sh')
-def yes(s): return ask(s+' [y/N]：').lower() in ('y','yes')
+def yes(s, default=False):
+    hint = ' [Y/n]（回车默认 Y）：' if default else ' [y/N]（回车默认 N）：'
+    while True:
+        value = ask(s + hint).lower()
+        if not value: return default
+        if value in ('y','yes'): return True
+        if value in ('n','no'): return False
+        print('请输入 y 或 n，或直接回车使用默认值。')
 def run(*args): subprocess.run(args,check=True)
 def atomic(path,content,mode=0o644):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -460,7 +489,8 @@ def validate_apt(pkgs):
 
 def main():
     if os.geteuid()!=0: raise RuntimeError('请以 root 执行')
-    if not sys.stdin.isatty(): raise RuntimeError('请在交互式 SSH 终端执行脚本，而不是通过管道输入')
+    if not sys.stdin.isatty() or not sys.stdout.isatty(): raise RuntimeError('请在交互式 SSH 终端执行脚本，而不是通过管道输入')
+    readline.set_auto_history(False)
     if not Path('/run/systemd/system').is_dir(): raise RuntimeError('仅支持 systemd Linux 主机')
     release={}
     for l in Path('/etc/os-release').read_text().splitlines():
@@ -482,10 +512,10 @@ def main():
         try: default=json.loads(CONF.read_text()).get('name') or default
         except (ValueError,OSError): pass
     print('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-    print('  XiaoZ · Ban Security Monitor v1.0.1')
+    print('  XiaoZ · Ban Security Monitor v1.0.2')
     print('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
     print('系统：'+release.get('PRETTY_NAME','Linux'))
-    name=ask(f'主机名称：[{default}]（回车为默认）') or default
+    name=ask(f'主机名称：[{default}]（回车为默认）：') or default
     if len(name)>80 or any(ord(c)<32 or ord(c)==127 for c in name): raise RuntimeError('主机名称过长或含控制字符')
     print('面板名称：'+name+'（不修改系统 hostname）')
     ports,sshconf=ssh_info(); print('SSH 实际识别监听端口：'+(','.join(map(str,sorted(ports))) or '未确认'))
@@ -503,7 +533,7 @@ def main():
         configured={int(p) for p in sshconf.get('port',[]) if p.isdigit()}
         # Socket-activated SSH may legitimately differ from sshd -T.
         if ports!=configured: print('注意：实际监听端口与 sshd -T 不同；以识别到的监听端口为准。')
-        raw=ask('SSH 防护端口：['+','.join(map(str,sorted(ports)))+']（回车确认，可输入已识别端口的子集）')
+        raw=ask('SSH 防护端口：['+','.join(map(str,sorted(ports)))+']（回车确认，可输入已识别端口的子集）：')
         if raw:
             try: selected={int(x.strip()) for x in raw.split(',')}
             except ValueError: raise RuntimeError('端口输入无效')
@@ -544,11 +574,11 @@ def main():
         print('  24小时5次；10分钟→24小时→7天→14天→28天→56天→112天→224天→365天')
         print('  白名单：'+' '.join(whitelist)+'；数据库保留730天')
         print('  不修改 sshd、其他服务、系统防火墙默认策略。安装后请保留当前 SSH 会话，并开第二个窗口验证。')
-        if not yes('确认安装并启用 SSH 防护'): print('已取消'); return
-        if yes('先刷新 APT 软件包索引（不升级系统）'): run('apt-get','update')
+        if not yes('确认安装并启用 SSH 防护', default=True): print('已取消'); return
+        if yes('先刷新 APT 软件包索引（不升级系统）', default=True): run('apt-get','update')
         validate_apt(pkgs)
         # Stage the disabled jail before package installation, because package scripts may start Fail2ban.
-        text='''# Managed by XiaoZ Ban installer v1.0.1
+        text='''# Managed by XiaoZ Ban installer v1.0.2
 [sshd]
 enabled = false
 filter = sshd[mode=normal,publickey=any]

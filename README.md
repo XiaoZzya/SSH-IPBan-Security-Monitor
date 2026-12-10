@@ -2,7 +2,7 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.1（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.2（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
@@ -34,6 +34,8 @@ bash -n install-ban.sh && bash install-ban.sh
 请先检查脚本内容，确认来源可信。校验文件用于检查下载完整性，不是独立的发布者签名。
 
 主机名称直接回车使用当前系统名称；更新时则默认保留已有面板名称。新安装时需确认 SSH 端口、白名单以及安装计划。仅将固定可信 IP 加入白名单。
+
+安装提示支持行内编辑。直接回车时，长期白名单默认 N，确认安装和刷新 APT 索引默认 Y。
 
 ## 手动更新
 
@@ -72,6 +74,20 @@ ban live
 - 仅针对确认的 SSH TCP 端口创建防护规则，不修改 SSH 认证方式或清空现有防火墙规则。
 
 已有 Fail2ban 不会被强制切换至这些参数。
+
+## 修改封禁策略
+
+对于本工具新安装的 SSH 防护，编辑 `/etc/fail2ban/jail.d/99-xiaoz-ban-ssh.local`。修改前备份配置；已有自定义规则请先确认对应 Jail 的配置位置。
+
+- `maxretry`：失败计数阈值。
+- `findtime`：统计窗口。
+- `bantime`：首次封禁时长。
+- `bantime.increment`：是否递增。
+- `bantime.factor`、`bantime.multipliers`：递增系数和倍率；修改首次时长时应同步调整。
+- `bantime.maxtime`：最长封禁时长。
+- `bantime.rndtime`：额外随机时长。
+
+执行 `ban reload` 并确认后检查语法、重载配置，再用 `ban` 查看。已封禁 IP 的时长不保证立即改变。完整说明也可通过 `ban help` 查看。
 
 ## 文件位置
 

@@ -30,6 +30,11 @@ curl -fL "https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/
 curl -fL "https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/SHA256SUMS?t=$t" -o SHA256SUMS && \
 sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 ```
+## 一键安装 / 升级
+
+```bash
+curl -fL https://github.com/XiaoZzya/SSH-IPBan-Security-Monitor/releases/download/v1.0.8/install-ban.sh -o install-ban.sh && bash install-ban.sh
+```
 
 请先检查脚本内容，确认来源可信。校验文件用于检查下载完整性，不是独立的发布者签名。
 

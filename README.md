@@ -2,7 +2,7 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.4（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.5（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
@@ -25,8 +25,9 @@ v1.0.1 已有 VPS 实际运行反馈；不同发行版、递增封禁及重启�
 在 root SSH 交互终端执行。先下载，不使用 `curl | bash`，因为安装过程需要用户输入。
 
 ```bash
-curl -fL https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/install-ban.sh -o install-ban.sh
-curl -fL https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/SHA256SUMS -o SHA256SUMS
+t=$(date +%s)
+curl -fL "https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/install-ban.sh?t=$t" -o install-ban.sh && \
+curl -fL "https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/SHA256SUMS?t=$t" -o SHA256SUMS && \
 sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 ```
 
@@ -35,6 +36,27 @@ sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 主机名称直接回车使用当前系统名称；更新时则默认保留已有面板名称。新安装时需确认 SSH 端口、白名单以及安装计划。仅将固定可信 IP 加入白名单。
 
 安装提示支持行内编辑。全新安装和已有 Fail2ban 的模式2使用相同的确认流程：长期白名单默认 N（识别到 SSH 来源时），确认安装并启用 SSH 防护默认 Y，刷新 APT 索引默认 Y。选择 N 可跳过索引刷新，不影响后续安装或策略应用。
+
+## 主菜单与自动修复
+
+运行安装器后，主菜单为 `1. 安装/升级`（默认）、`2. 卸载并恢复原有配置`、`0. 退出`。安装/升级内部仍保留已有 Fail2ban 的模式1（仅面板）与模式2（默认应用策略）。
+
+模式2先检查现有服务与配置。当服务未运行、配置语法正确，或检测到已知的 `jail.local` 中 `ignoreip` 和 `[sshd] enabled = true` 拼接错误时，询问是否一键修复并重新尝试安装（默认 Y）。修复前备份，只修复可明确识别的格式问题并校验；修复语法失败会还原文件。服务仍运行但磁盘配置错误、未知语法故障、socket 异常等不盲目重启或修改；直接显示错误。修复成功后继续安装流程一次，后续失败不循环重试。若已有 sshd Jail 未启用，仍须先人工检查。
+
+失败时展示 `BEGIN BAN ERROR` / `END BAN ERROR` 之间的诊断，并尽可能保存到 `/root/ban-error-*.log`（权限 600）。复制给维护者前请脱敏。修复前原文件备份在 `/root/ban-repair-backup-*/`。
+
+终端使用青色标记 IP/CIDR 与标题、黄色标记重要参数和确认提示、绿色标记成功、红色标记故障；`NO_COLOR=1` 可关闭安装器颜色。所有既有安装确认默认值不变。
+
+## 卸载与恢复
+
+重新运行安装脚本，选择主菜单 `2`，查看计划并确认（默认 N）。
+
+- 原来已有 Fail2ban：根据可验证的策略备份链逐级恢复本项目覆盖前的配置，移除 ban 面板和面板名称配置；保留其他 Jail、软件包及历史数据库。若文件后来被手工修改、备份不完整或运行时不一致，停止自动恢复，不猜测原配置。
+- 由本工具全新安装：仅在确认没有其他已配置/运行 Jail 时停止并禁用 Fail2ban、移除本工具生成的防护配置和面板。保留 Fail2ban 软件包和数据库，不自动 purge 或 autoremove。若确实不再需要软件，可在检查后自行卸载。
+- 仅安装过面板：只移除管理面板，不修改原有防护配置。
+- 自动修复过的错误格式不会被故意重新引入；原始损坏文件仍保存在修复备份中。恢复策略不回滚封禁数据库或已过期记录，也不保证恢复原服务启停状态。
+
+卸载前会另行备份到 `/root/ban-uninstall-backup-*/`，失败时尝试恢复卸载前状态。请保留当前 SSH 会话和服务商控制台。尚未在真实服务器验证 v1.0.5 的卸载流程。
 
 ## 手动更新
 
@@ -91,7 +113,7 @@ ban live
 ## 已有 Fail2ban：安装模式与恢复
 
 - `1`：仅安装或更新面板，不触碰 Fail2ban。
-- `2`（回车默认）：针对**已运行的 sshd Jail**应用推荐策略，保留原有 SSH 监听端口配置、日志后端、过滤器及防火墙动作；已有白名单默认保留，可追加固定可信地址。不会将原有全端口动作自动改成按端口动作。若原 sshd Jail 未运行或持久数据库不可确认，停止应用；可重新运行选择模式1，或先人工修复。
+- `2`（回车默认）：针对**已运行的 sshd Jail**应用推荐策略，保留原有 SSH 监听端口配置、日志后端、过滤器及防火墙动作；已有白名单默认保留，可追加固定可信地址。不会将原有全端口动作自动改成按端口动作。若服务未运行，将先执行上述预检与修复引导；若 sshd Jail 未运行或持久数据库不可确认，停止应用；可重新运行选择模式1，或先人工修复。
 - `0`：取消。
 
 模式2不重复安装软件；与全新安装一样，确认安装后询问是否刷新 APT 索引（默认 Y）。选 Y 只执行 `apt-get update`，不升级软件；刷新失败时在改动 Fail2ban 配置之前停止。模式1仅更新面板，不刷新 APT。若全局数据库保留时间不足730天，会单独询问是否延长（默认是），该参数涉及所有 Jail；不会缩短较长的现有设置。原历史数据库不被清空，但已经过期清理的记录无法恢复。

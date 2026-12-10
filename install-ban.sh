@@ -1,5 +1,5 @@
 #!/bin/bash
-# XiaoZ Ban Security Monitor v1.0.3 - standalone installer
+# XiaoZ Ban Security Monitor v1.0.4 - standalone installer
 set -euo pipefail
 umask 077
 if [ "$(id -u)" != 0 ]; then echo "请以 root 执行" >&2; exit 1; fi
@@ -8,11 +8,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/ban.py" <<'XIAOZ_BAN_PANEL_PY'
 #!/usr/bin/python3
-# XiaoZ Ban Security Monitor v1.0.3
+# XiaoZ Ban Security Monitor v1.0.4
 import argparse, collections, datetime as dt, gzip, glob, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, unicodedata
 from pathlib import Path
 
-VERSION='1.0.3'
+VERSION='1.0.4'
 CONF=Path('/etc/xiaoz-ban/panel.json')
 F2B='fail2ban-client'
 COLOR='NO_COLOR' not in os.environ and (sys.stdout.isatty() or os.environ.get('FORCE_COLOR')=='1')
@@ -361,7 +361,7 @@ def choose(jails,j):
     if len(jails)==1: return jails[0]
     raise RuntimeError('请明确指定 Jail：'+', '.join(jails))
 def help_text():
-    print('''Ban Security Monitor v1.0.3
+    print('''Ban Security Monitor v1.0.4
   ban                     完整中文面板
   ban live                自适应实时监控（5秒刷新）
   ban history             安装前原始认证日志统计（SSH / PVE Web）
@@ -520,7 +520,7 @@ def main():
         try: default=json.loads(CONF.read_text()).get('name') or default
         except (ValueError,OSError): pass
     print('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-    print('  XiaoZ · Ban Security Monitor v1.0.3')
+    print('  XiaoZ · Ban Security Monitor v1.0.4')
     print('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
     print('系统：'+release.get('PRETTY_NAME','Linux'))
     name=ask(f'主机名称：[{default}]（回车为默认）：') or default
@@ -596,11 +596,10 @@ def main():
         print('  24小时5次；10分钟→24小时→7天→14天→28天→56天→112天→224天→365天')
         print('  白名单：'+' '.join(whitelist)+'；数据库保留730天')
         print('  不修改 sshd、其他服务、系统防火墙默认策略。安装后请保留当前 SSH 会话，并开第二个窗口验证。')
-        if not yes('确认安装并启用 SSH 防护', default=True): print('已取消'); return
-        if yes('先刷新 APT 软件包索引（不升级系统）', default=True): run('apt-get','update')
+        if not policy.confirm_install(yes): return
         validate_apt(pkgs)
         # Stage the disabled jail before package installation, because package scripts may start Fail2ban.
-        text='''# Managed by XiaoZ Ban installer v1.0.3
+        text='''# Managed by XiaoZ Ban installer v1.0.4
 [sshd]
 enabled = false
 filter = sshd[mode=normal,publickey=any]
@@ -826,6 +825,16 @@ def rollback(b,automatic=False):
             except BaseException as e: print('恢复前状态也未能重新应用：'+str(e),file=sys.stderr)
         raise
 
+def confirm_install(yes):
+    # Shared by fresh installs and existing Fail2ban policy migrations.
+    if not yes('确认安装并启用 SSH 防护', default=True):
+        print('已取消'); return False
+    if yes('先刷新 APT 软件包索引（不升级系统）', default=True):
+        subprocess.run(['apt-get','update'],check=True)
+    else:
+        print('已跳过 APT 软件包索引刷新。')
+    return True
+
 def apply(ask,yes,ports):
     if 'sshd' not in names(): raise RuntimeError('已有 Fail2ban 但 sshd Jail 未运行；为避免改动其他服务，请选择模式1或先人工启用 sshd')
     if not ports: raise RuntimeError('未确认实际 SSH 监听端口，拒绝自动应用')
@@ -859,11 +868,12 @@ def apply(ask,yes,ports):
     print('  24小时5次；10分钟→24小时→7天→14天→28天→56天→112天→224天→365天')
     print('  白名单：'+' '.join(whitelist))
     print('  数据库保留：'+str(new_purge if new_purge is not None else old_purge)+'秒；不删除现有数据库。')
-    print('  不安装软件、不刷新 APT、不修改其他 Jail；将定向重载 sshd。')
-    if not yes('确认备份原配置并应用推荐 SSH 策略',default=True): print('已取消'); return None
-    text=f'''{TAG} v1.0.3\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
+    print('  已有 Fail2ban：备份原配置并应用推荐策略，不重复安装软件。')
+    print('  可选刷新 APT 索引（不升级系统）；不修改其他 Jail，将定向重载 sshd。')
+    if not confirm_install(yes): return None
+    text=f'''{TAG} v1.0.4\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
     changes={SSH:text.encode()}
-    if new_purge is not None: changes[DB]=(TAG+' v1.0.3\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
+    if new_purge is not None: changes[DB]=(TAG+' v1.0.4\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
     b=backup_plan(changes,old_purge,new_purge); started=False
     try:
         for p,data in changes.items(): put(p,data)

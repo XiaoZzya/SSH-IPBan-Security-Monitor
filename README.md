@@ -2,7 +2,7 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.3（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.4（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
@@ -27,15 +27,14 @@ v1.0.1 已有 VPS 实际运行反馈；不同发行版、递增封禁及重启�
 ```bash
 curl -fL https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/install-ban.sh -o install-ban.sh
 curl -fL https://raw.githubusercontent.com/XiaoZzya/SSH-IPBan-Security-Monitor/main/SHA256SUMS -o SHA256SUMS
-sha256sum -c SHA256SUMS
-bash -n install-ban.sh && bash install-ban.sh
+sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 ```
 
 请先检查脚本内容，确认来源可信。校验文件用于检查下载完整性，不是独立的发布者签名。
 
 主机名称直接回车使用当前系统名称；更新时则默认保留已有面板名称。新安装时需确认 SSH 端口、白名单以及安装计划。仅将固定可信 IP 加入白名单。
 
-安装提示支持行内编辑。直接回车时，长期白名单默认 N，确认安装和刷新 APT 索引默认 Y。
+安装提示支持行内编辑。全新安装和已有 Fail2ban 的模式2使用相同的确认流程：长期白名单默认 N（识别到 SSH 来源时），确认安装并启用 SSH 防护默认 Y，刷新 APT 索引默认 Y。选择 N 可跳过索引刷新，不影响后续安装或策略应用。
 
 ## 手动更新
 
@@ -95,7 +94,7 @@ ban live
 - `2`（回车默认）：针对**已运行的 sshd Jail**应用推荐策略，保留原有 SSH 监听端口配置、日志后端、过滤器及防火墙动作；已有白名单默认保留，可追加固定可信地址。不会将原有全端口动作自动改成按端口动作。若原 sshd Jail 未运行或持久数据库不可确认，停止应用；可重新运行选择模式1，或先人工修复。
 - `0`：取消。
 
-模式2不安装软件、不刷新 APT。若全局数据库保留时间不足730天，会单独询问是否延长（默认是），该参数涉及所有 Jail；不会缩短较长的现有设置。原历史数据库不被清空，但已经过期清理的记录无法恢复。
+模式2不重复安装软件；与全新安装一样，确认安装后询问是否刷新 APT 索引（默认 Y）。选 Y 只执行 `apt-get update`，不升级软件；刷新失败时在改动 Fail2ban 配置之前停止。模式1仅更新面板，不刷新 APT。若全局数据库保留时间不足730天，会单独询问是否延长（默认是），该参数涉及所有 Jail；不会缩短较长的现有设置。原历史数据库不被清空，但已经过期清理的记录无法恢复。
 
 安装时先显示计划并确认，再创建独立覆盖文件 `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local`（如选择延长全局保留时间，另写入 `/etc/fail2ban/fail2ban.d/zz-xiaoz-ban-history.local`）。先检查配置语法和合并结果，再定向重载 `sshd`，检查运行参数。如发现更高优先级配置覆盖或其他配置变化，会停止并尝试恢复。
 

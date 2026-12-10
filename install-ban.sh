@@ -1,5 +1,5 @@
 #!/bin/bash
-# XiaoZ Ban Security Monitor v1.0.7 - standalone installer
+# XiaoZ Ban Security Monitor v1.0.8 - standalone installer
 set -euo pipefail
 umask 077
 if [ "$(id -u)" != 0 ]; then echo "请以 root 执行" >&2; exit 1; fi
@@ -8,11 +8,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/ban.py" <<'XIAOZ_BAN_PANEL_PY'
 #!/usr/bin/python3
-# XiaoZ Ban Security Monitor v1.0.7
+# XiaoZ Ban Security Monitor v1.0.8
 import argparse, collections, datetime as dt, gzip, glob, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, unicodedata
 from pathlib import Path
 
-VERSION='1.0.7'
+VERSION='1.0.8'
 CONF=Path('/etc/xiaoz-ban/panel.json')
 F2B='fail2ban-client'
 COLOR='NO_COLOR' not in os.environ and (sys.stdout.isatty() or os.environ.get('FORCE_COLOR')=='1')
@@ -361,7 +361,7 @@ def choose(jails,j):
     if len(jails)==1: return jails[0]
     raise RuntimeError('请明确指定 Jail：'+', '.join(jails))
 def help_text():
-    print('''Ban Security Monitor v1.0.7
+    print('''Ban Security Monitor v1.0.8
   ban                     完整中文面板
   ban live                自适应实时监控（5秒刷新）
   ban history             安装前原始认证日志统计（SSH / PVE Web）
@@ -399,10 +399,10 @@ def help_text():
     print('  修改前备份配置；修改后执行 ban reload（确认后检查语法并重载）。')
     print('  执行 ban 查看当前参数；已封禁 IP 的时长不保证随新策略立即改变。')
     print('\n◆ 恢复应用推荐策略前的原配置')
-    print('  查看备份：ls -dt /var/lib/xiaoz-ban/backups/ban-policy-backup-*/')
-    print('  旧版未迁移备份也可在 /root/ban-policy-backup-*/ 查找。')
-    print('  恢复：python3 /var/lib/xiaoz-ban/backups/ban-policy-backup-具体时间/restore.py')
-    print('  请使用安装结束时给出的实际路径。恢复仅处理该次策略覆盖文件。')
+    print('  原始备份：/var/lib/xiaoz-ban/backups/original/')
+    print('  上一版本：/var/lib/xiaoz-ban/backups/previous/')
+    print('  恢复原策略（如有）：python3 /var/lib/xiaoz-ban/backups/original/restore.py')
+    print('  仅恢复本项目覆盖文件；上一版面板及配置在 previous 中。')
     print('  恢复将定向重启 sshd Jail（不是 SSH 服务），可能短暂影响封禁。')
     print('  不回滚数据库，不保证恢复已到期封禁或已清理历史。')
     print('  卸载并恢复：重新执行 install-ban.sh，选择主菜单 2。')
@@ -515,6 +515,11 @@ def main():
     if os.geteuid()!=0: raise RuntimeError('请以 root 执行')
     if not sys.stdin.isatty() or not sys.stdout.isatty(): raise RuntimeError('请在交互式 SSH 终端执行脚本，而不是通过管道输入')
     readline.set_auto_history(False)
+    import fcntl
+    lock_path=policy.backup_root().parent/'install.lock'
+    lock_fd=os.open(lock_path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try: fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: raise RuntimeError('另一个 ban 安装器正在运行')
     if not Path('/run/systemd/system').is_dir(): raise RuntimeError('仅支持 systemd Linux 主机')
     release={}
     for l in Path('/etc/os-release').read_text().splitlines():
@@ -536,7 +541,7 @@ def main():
         try: default=json.loads(CONF.read_text()).get('name') or default
         except (ValueError,OSError): pass
     print('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-    print('  XiaoZ · Ban Security Monitor v1.0.7')
+    print('  XiaoZ · Ban Security Monitor v1.0.8')
     print('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
     print('系统：'+release.get('PRETTY_NAME','Linux'))
     print('\n◆ 请选择操作')
@@ -552,6 +557,10 @@ def main():
     if operation=='2':
         lifecycle.uninstall(yes,atomic,PANEL,CONF,JAIL,DB,FILTER)
         return
+    previous=lifecycle.snapshot_previous(Path(__file__).parent,PANEL,CONF,JAIL,DB,FILTER)
+    initial=Path(__file__).parent/'initial-snapshot'; initial.mkdir(mode=0o700)
+    if existing and not (policy.BACKUP_ROOT/'original').exists() and not any(policy.read(p) is not None for p in (policy.SSH,policy.DB,JAIL)) and FDIR.is_dir() and not FDIR.is_symlink():
+        shutil.copytree(FDIR,initial/'fail2ban',symlinks=True)
     name=ask(f'主机名称：[{default}]（回车为默认）：') or default
     if len(name)>80 or any(ord(c)<32 or ord(c)==127 for c in name): raise RuntimeError('主机名称过长或含控制字符')
     print('面板名称：'+name+'（不修改系统 hostname）')
@@ -629,7 +638,7 @@ def main():
         if not policy.confirm_install(yes): return
         validate_apt(pkgs)
         # Stage the disabled jail before package installation, because package scripts may start Fail2ban.
-        text='''# Managed by XiaoZ Ban installer v1.0.7
+        text='''# Managed by XiaoZ Ban installer v1.0.8
 [sshd]
 enabled = false
 filter = sshd[mode=normal,publickey=any]
@@ -689,26 +698,31 @@ usedns = no
     # Panel backup and installation; separate policy transaction may already have completed.
     data=(Path(__file__).parent/'ban.py').read_bytes(); compile(data,str(PANEL),'exec')
     panel_conf=(json.dumps({'name':name},ensure_ascii=False,indent=2)+'\n').encode()
-    if (PANEL.exists() or CONF.exists()) and (policy.read(PANEL)!=data or policy.read(CONF)!=panel_conf):
-        b=policy.backup_root()/'panel-previous'
-        b.mkdir(mode=0o700,exist_ok=True)
-        if b.is_symlink() or not b.is_dir() or b.stat().st_uid!=0 or b.stat().st_mode & 0o077: raise RuntimeError('面板备份目录不安全：'+str(b))
-        for p in (PANEL,CONF):
-            dest=b/('ban' if p==PANEL else 'panel.json')
-            if p.exists(): atomic(dest,p.read_bytes(),0o700 if p==PANEL else 0o600)
-            else: dest.unlink(missing_ok=True)
-        print('上一版面板备份（固定目录）：'+str(b))
-    atomic(CONF,panel_conf,0o644)
-    atomic(PANEL,data,0o755)
+    try:
+        atomic(CONF,panel_conf,0o644)
+        atomic(PANEL,data,0o755)
+    except BaseException:
+        # Restore the old panel pair if either write fails.
+        for p,n in ((PANEL,'ban'),(CONF,'panel.json')):
+            entry=next(r for r in json.loads((previous/'snapshot.json').read_text())['files'] if r['file']==n)
+            if entry['sha256'] is None: p.unlink(missing_ok=True)
+            else: atomic(p,(previous/n).read_bytes(),entry['mode'])
+        raise
     print('\n安装完成：/usr/local/bin/ban')
+    try:
+        policy_backup=lifecycle.compact_backups(previous,initial)
+    except Exception as e:
+        print('安装已完成，但旧备份未能全部安全清理：'+str(e),file=sys.stderr)
+        print('请保留未验证的旧备份并反馈，不影响当前 SSH 防护。',file=sys.stderr)
+        policy_backup=None
     run(str(PANEL),'help')
     print('卸载并恢复原有配置：重新执行本安装脚本，选择主菜单 2。')
     if existing and not active('fail2ban'): print('注意：原有 Fail2ban 未运行，安装器没有改变其服务状态。')
     print('集中备份目录：'+str(policy.BACKUP_ROOT))
     if policy_backup:
-        print('\n本次原配置备份：'+str(policy_backup))
-        print('恢复本次修改前配置：python3 '+str(policy_backup/'restore.py'))
-        print('恢复须确认；仅还原本次覆盖文件及本次修改的全局历史保留参数，不回滚封禁数据库。')
+        print('\n首次原配置备份：'+str(policy_backup))
+        print('恢复首次应用策略前配置：python3 '+str(policy_backup/'restore.py'))
+        print('恢复须确认；仅还原本项目覆盖文件及相关全局保留参数，不回滚封禁数据库。')
     print('请输入 ban；如刚安装防护或应用策略，请保持本会话并另开 SSH 窗口测试。')
 if __name__=='__main__':
     try: main()
@@ -963,9 +977,9 @@ def apply(ask,yes,ports):
     print('  已有 Fail2ban：备份原配置并应用推荐策略，不重复安装软件。')
     print('  可选刷新 APT 索引（不升级系统）；不修改其他 Jail，将定向重载 sshd。')
     if not confirm_install(yes): return None
-    text=f'''{TAG} v1.0.7\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
+    text=f'''{TAG} v1.0.8\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
     changes={SSH:text.encode()}
-    if new_purge is not None: changes[DB]=(TAG+' v1.0.7\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
+    if new_purge is not None: changes[DB]=(TAG+' v1.0.8\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
     # Ignore only the managed version-comment when detecting an unchanged policy.
     old=read(SSH)
     if new_purge is None and old is not None and old.startswith(TAG.encode()) and old.splitlines()[1:]==changes[SSH].splitlines()[1:]:
@@ -996,7 +1010,7 @@ def apply(ask,yes,ports):
         except BaseException as e: print('自动恢复失败：'+str(e)+'；备份：'+str(b),file=sys.stderr)
         raise
     print('推荐 SSH 策略已应用；真实封禁效果仍需验证。')
-    print('恢复原配置：python3 '+str(b/'restore.py'))
+    print('策略事务备份已保存，安装完成后将整理为固定备份路径。')
     return b
 
 if __name__=='__main__':
@@ -1008,7 +1022,7 @@ XIAOZ_BAN_POLICY_PY
 cat > "$work/lifecycle.py" <<'XIAOZ_BAN_LIFECYCLE_PY'
 #!/usr/bin/python3
 """Conservative repair and removal helpers. No package purge or database deletion."""
-import datetime, ipaddress, json, os, re, shutil, subprocess, sys, time
+import datetime, ipaddress, json, os, re, shutil, subprocess, sys, time, tempfile
 from pathlib import Path
 import policy
 print=policy.notice
@@ -1050,8 +1064,135 @@ def migrate_backups():
         except OSError as e:
             print('旧备份迁移失败，保留原位置：'+str(b)+'；'+str(e)); continue
         moved+=1
-    if moved: print(f'已集中迁移 {moved} 个旧备份目录至 {root}；未删除内容。旧恢复命令需换用新路径。')
+    if moved: print(f'已集中迁移 {moved} 个旧备份目录至 {root}；安装成功后校验并清理被替代的备份。')
     return moved
+
+def safe_backup_dir(p):
+    return p.is_dir() and not p.is_symlink() and p.stat().st_uid==0 and not (p.stat().st_mode & 0o077)
+
+def snapshot_previous(work,PANEL,CONF,JAIL,DB,FILTER):
+    """Snapshot the installed version before touching any service or panel files."""
+    b=work/'previous-snapshot'; b.mkdir(mode=0o700)
+    entries=[]
+    for i,p in enumerate((PANEL,CONF,JAIL,DB,FILTER,policy.SSH,policy.DB,FDIR/'jail.local')):
+        data=policy.read(p)
+        name='ban' if p==PANEL else 'panel.json' if p==CONF else f'config-{i}'
+        if data is not None:
+            (b/name).write_bytes(data)
+        entries.append({'path':str(p),'file':name,'sha256':policy.digest(data),'mode':p.stat().st_mode & 0o777 if data is not None else None})
+    (b/'snapshot.json').write_text(json.dumps({'files':entries},indent=2)+'\n')
+    return b
+
+def snapshot_changed(b):
+    m=json.loads((b/'snapshot.json').read_text())
+    # Only rotate on a changed installed panel, not on same-version policy/name edits.
+    return any(r['file']=='ban' and policy.digest(policy.read(Path(r['path'])))!=r['sha256'] for r in m['files'])
+
+def replace_backup(stage,dest):
+    """Replace a fixed backup set, leaving a recoverable temporary copy on interruption."""
+    if os.path.lexists(dest) and not safe_backup_dir(dest): raise RuntimeError('备份目录不安全：'+str(dest))
+    temp=Path(tempfile.mkdtemp(prefix='.rotate-',dir=dest.parent))
+    old=temp/'old'
+    try:
+        if dest.exists(): dest.rename(old)
+        try: stage.rename(dest)
+        except BaseException:
+            if old.exists(): old.rename(dest)
+            raise
+        if old.exists(): shutil.rmtree(old)
+    finally:
+        if not any(temp.iterdir()): temp.rmdir()
+
+def save_previous(previous):
+    root=policy.backup_root(); prev=root/'previous'
+    if previous is not None and snapshot_changed(previous) and (previous/'ban').is_file():
+        pstage=Path(tempfile.mkdtemp(prefix='.previous-',dir=root))
+        shutil.copytree(previous,pstage,dirs_exist_ok=True)
+        replace_backup(pstage,prev)
+    elif not prev.exists() and safe_backup_dir(root/'panel-previous'):
+        (root/'panel-previous').rename(prev)
+
+def compact_backups(previous=None,initial=None):
+    """Merge verified policy deltas into a single first-state snapshot, then prune superseded copies."""
+    root=policy.backup_root(); original=root/'original'; prev=root/'previous'
+    if os.path.lexists(original) and not safe_backup_dir(original): raise RuntimeError('原始备份目录不安全')
+    if os.path.lexists(prev) and not safe_backup_dir(prev): raise RuntimeError('上一版本备份目录不安全')
+    # Preserve the previous installed version even if legacy policy cleanup cannot proceed.
+    save_previous(previous)
+    current,desired,old_purge,expected,used=policy_chain()
+    legacy=[b for b in used if b!=original]
+    # Do not silently discard a chain that no longer matches the installed files.
+    candidates=list(root.glob('ban-policy-backup-*'))+list(ROOT.glob('ban-policy-backup-*'))
+    unmatched=[b for b in candidates if b not in used]
+    if unmatched:
+        raise RuntimeError('存在未能验证为连续恢复链的旧策略备份，未清理：'+', '.join(map(str,unmatched)))
+    # Migration must not drop a backup that remains at its original path.
+    if any(not safe_backup_dir(b) for b in legacy): raise RuntimeError('旧策略备份权限或类型异常，未清理')
+    stage=Path(tempfile.mkdtemp(prefix='.original-',dir=root))
+    try:
+        if original.exists(): shutil.copytree(original,stage,dirs_exist_ok=True,symlinks=True)
+        # Preserve the first available complete configuration snapshot once, not every upgrade.
+        if not (stage/'fail2ban').exists():
+            first=(used[-1]/'fail2ban') if used and (used[-1]/'fail2ban').is_dir() and not (used[-1]/'fail2ban').is_symlink() else None
+            if first is None and initial is not None and (initial/'fail2ban').is_dir(): first=initial/'fail2ban'
+            if first is not None: shutil.copytree(first,stage/'fail2ban',symlinks=True)
+        if not (stage/'origin.json').exists():
+            meta={'first_available_policy_backup':str(legacy[-1]) if legacy else None,'complete_config_snapshot':(stage/'fail2ban').is_dir(),'note':'仅保留能够验证的最早状态；旧版本未备份的首次安装前文件无法重建。'}
+            (stage/'origin.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2)+'\n')
+        # A repaired broken file is retained for reference, never restored automatically.
+        repairs=sorted(list(root.glob('ban-repair-backup-*'))+list(ROOT.glob('ban-repair-backup-*')),key=lambda b:b.name)
+        removable_repairs=[]
+        for b in repairs:
+            if not safe_backup_dir(b) or set(p.name for p in b.iterdir())!={'jail.local','jail.local.fixed'} or any(p.is_symlink() or not p.is_file() for p in b.iterdir()): continue
+            repair=stage/'repair-original'
+            if not repair.exists(): shutil.copytree(b,repair)
+            removable_repairs.append(b)
+        # Flatten all verified deltas: the earliest BEFORE and current AFTER are sufficient.
+        for p in stage.glob('[0-9]*.*'):
+            if re.fullmatch(r'\d+\.(before|after)',p.name): p.unlink()
+        records=[]
+        for p in (policy.SSH,policy.DB):
+            if current[p] is None: continue
+            old=desired[p]; new=current[p]
+            if old==new: continue
+            i=len(records); mode=None
+            if old is not None:
+                for b in reversed(used):
+                    _,rows=policy.load_plan(b)
+                    row=next((r for r in rows if r[0]==p),None)
+                    if row is not None: mode=row[3]; break
+                if mode is None: raise RuntimeError('原始权限无法验证')
+                (stage/f'{i}.before').write_bytes(old)
+            (stage/f'{i}.after').write_bytes(new)
+            records.append({'path':str(p),'before':policy.digest(old),'after':policy.digest(new),'mode':mode})
+        (stage/'manifest.json').write_text(json.dumps({'files':records,'old_purge':old_purge,'new_purge':expected},indent=2)+'\n')
+        if records:
+            shutil.copy2(policy.__file__,stage/'restore.py'); os.chmod(stage/'restore.py',0o700)
+        else: (stage/'restore.py').unlink(missing_ok=True)
+        m,rows=policy.load_plan(stage)
+        if any(old!=desired[p] or new!=current[p] for p,old,new,_ in rows) or m['old_purge']!=old_purge or m['new_purge']!=expected: raise RuntimeError('合并备份校验失败')
+        for p,data in current.items():
+            if policy.read(p)!=data: raise RuntimeError('备份整理期间配置发生变化，停止清理')
+        # Commit the validated original before deleting any legacy directory.
+        replace_backup(stage,original)
+        stage=None
+        removed=0
+        for b in legacy+removable_repairs:
+            shutil.rmtree(b); removed+=1
+        if prev.exists():
+            for b in list(root.glob('ban-backup-*'))+list(ROOT.glob('ban-backup-*'))+[root/'panel-previous']:
+                if not safe_backup_dir(b): continue
+                files=list(b.iterdir())
+                if files and all(p.name in ('ban','panel.json') and p.is_file() and not p.is_symlink() for p in files):
+                    shutil.rmtree(b); removed+=1
+        print(f'备份整理完成：已删除 {removed} 个被替代的旧备份目录。')
+        print('首次原始备份：'+str(original))
+        if prev.exists(): print('上一版本备份：'+str(prev))
+        if records: print('恢复原有策略：python3 '+str(original/'restore.py'))
+        return original if records else None
+    finally:
+        if stage is not None and stage.exists(): shutil.rmtree(stage)
+
 
 def report(e):
     # Keep the original diagnostic uncolored in a private file; terminal copy block is plain text.
@@ -1064,9 +1205,10 @@ def report(e):
     text='\n\n'.join(lines)+'\n'
     print('操作停止；请复制下方完整错误（分享前请脱敏 IP 等信息）。',file=sys.stderr)
     try:
-        p=policy.backup_root()/('ban-error-'+stamp()+'.log')
-        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        p=policy.backup_root().parent/'last-error.log'
+        fd,tmp=tempfile.mkstemp(prefix='.error-',dir=p.parent)
         with os.fdopen(fd,'w') as f: f.write(text)
+        os.replace(tmp,p)
         print('错误日志：'+str(p),file=sys.stderr)
     except (OSError,RuntimeError): pass
     sys.stderr.write('========== BEGIN BAN ERROR ==========\n'+text+'========== END BAN ERROR ==========\n'); sys.stderr.flush()
@@ -1147,8 +1289,10 @@ def policy_chain():
     """Walk intact before/after backups backward; never guess an original from an edited file."""
     current={p:policy.read(p) for p in (policy.SSH,policy.DB)}
     desired=dict(current); purge_old=None; purge_expected=None; used=[]
-    candidates=list(ROOT.glob('ban-policy-backup-*'))+list(BACKUP_ROOT.glob('ban-policy-backup-*'))
-    for b in sorted(candidates,key=lambda p:p.name,reverse=True):
+    candidates=sorted(list(ROOT.glob('ban-policy-backup-*'))+list(BACKUP_ROOT.glob('ban-policy-backup-*')),key=lambda p:p.name,reverse=True)
+    original=BACKUP_ROOT/'original'
+    if (original/'manifest.json').is_file(): candidates.append(original)
+    for b in candidates:
         if b.is_symlink() or not b.is_dir() or not (b/'manifest.json').is_file(): continue
         m,rows=policy.load_plan(b)
         if not rows or any(desired[p]!=new for p,old,new,mode in rows): continue
@@ -1194,10 +1338,12 @@ def uninstall(yes,atomic,PANEL,CONF,JAIL,DB,FILTER):
     elif changes:
         print('检测到已有 Fail2ban 的策略迁移：将逐级恢复项目覆盖前的原配置，保留原服务、其他 Jail 和数据库。')
     else: print('未发现由本工具应用的策略覆盖，只卸载管理面板；原有 Fail2ban 配置不变。')
-    print('曾修复的错误格式不会重新引入；原始损坏文件保存在 '+str(BACKUP_ROOT)+'/ban-repair-backup-*/（未迁移旧备份仍在 /root）。')
+    print('曾修复的错误格式不会重新引入；最早修复原文件保存在 '+str(BACKUP_ROOT)+'/original/repair-original/（若有）。')
     print('注意：恢复可能改变封禁策略；请保留当前 SSH 会话和服务商控制台。')
     for p in changes: print('  恢复/移除：'+str(p))
     if not yes('确认卸载并恢复原有配置',default=False): print('已取消'); return
+    # First consolidate verified original recovery data; do not destroy the chain on uninstall.
+    compact_backups()
     # Refuse any changes to the planned files made while the user was reading the confirmation.
     for p,data in current.items():
         if policy.read(p)!=data: raise RuntimeError('覆盖文件发生变化，停止卸载：'+str(p))
@@ -1250,7 +1396,8 @@ def uninstall(yes,atomic,PANEL,CONF,JAIL,DB,FILTER):
         except BaseException as e: print('自动恢复失败：'+str(e)+'；备份：'+str(b),file=sys.stderr)
         raise
     print('卸载成功；原有配置已恢复或保留。')
-    print('保留备份及历史数据库：'+str(b))
+    replace_backup(b,policy.backup_root()/'previous')
+    print('保留首次备份、卸载前备份及历史数据库：'+str(policy.backup_root()))
     if fresh is not None: print('Fail2ban 软件包保留但服务已停止并禁用；如确定不再需要可自行 apt-get remove fail2ban（不 purge）。')
     else: print('原有 Fail2ban 服务状态未主动停用；请检查 fail2ban-client status。')
 XIAOZ_BAN_LIFECYCLE_PY

@@ -2,7 +2,7 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.7（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.8（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
@@ -43,7 +43,7 @@ sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 
 模式2先检查现有服务与配置。当服务未运行、配置语法正确，或检测到已知的 `jail.local` 中 `ignoreip` 和 `[sshd] enabled = true` 拼接错误时，询问是否一键修复并重新尝试安装（默认 Y）。修复前备份，只修复可明确识别的格式问题并校验；修复语法失败会还原文件。服务仍运行但磁盘配置错误、未知语法故障、socket 异常等不盲目重启或修改；直接显示错误。修复成功后继续安装流程一次，后续失败不循环重试。若已有 sshd Jail 未启用，仍须先人工检查。
 
-失败时展示 `BEGIN BAN ERROR` / `END BAN ERROR` 之间的诊断，并尽可能保存到 `/var/lib/xiaoz-ban/backups/ban-error-*.log`（权限 600）。复制给维护者前请脱敏。修复前原文件备份在 `/var/lib/xiaoz-ban/backups/ban-repair-backup-*/`。
+失败时展示 `BEGIN BAN ERROR` / `END BAN ERROR` 之间的诊断，并尽可能保存到 `/var/lib/xiaoz-ban/last-error.log`（权限 600）。复制给维护者前请脱敏。修复前原文件备份在 `/var/lib/xiaoz-ban/backups/original/repair-original/（整理成功后）`。
 
 主菜单和安装模式数字选项及输入提示使用终端默认颜色。其他内容使用青色标记 IP/CIDR 与标题、黄色标记重要参数和确认提示、绿色标记成功、红色标记故障；`NO_COLOR=1` 可关闭安装器颜色。所有既有安装确认默认值不变。所有 Y/N 确认均不区分大小写，接受 Y/y、N/n、yes/no；无效输入重新提示。
 
@@ -56,22 +56,20 @@ sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 - 仅安装过面板：只移除管理面板，不修改原有防护配置。
 - 自动修复过的错误格式不会被故意重新引入；原始损坏文件仍保存在修复备份中。恢复策略不回滚封禁数据库或已过期记录，也不保证恢复原服务启停状态。
 
-卸载前仅备份本次涉及的文件到 `/var/lib/xiaoz-ban/backups/ban-uninstall-backup-*/`，失败时尝试恢复卸载前状态。请保留当前 SSH 会话和服务商控制台。尚未在真实服务器验证 v1.0.6 的卸载流程。
+卸载前建立临时事务备份，成功后替换固定 `previous/`，失败时尝试恢复卸载前状态。请保留当前 SSH 会话和服务商控制台。尚未在真实服务器验证 v1.0.8 的卸载流程。
 
-## 备份目录整理
+## 备份保留规则（v1.0.8）
 
-从 v1.0.6 起，备份统一保存在 `/var/lib/xiaoz-ban/backups/`（目录权限 700）。选择安装/升级或卸载后，程序自动迁移能识别的旧版 `/root/ban-backup-*`、`/root/ban-policy-backup-*`、`/root/ban-repair-backup-*`、`/root/ban-uninstall-backup-*` 目录，不删除原有备份内容。策略备份迁移前验证清单和文件摘要；目标冲突、跨文件系统移动失败、损坏或无法识别的备份保持原位置，并继续兼容旧路径。迁移是独立整理步骤，即使后来取消安装，也不会自动移回；之前记下的恢复命令需改用新路径。
+集中目录 `/var/lib/xiaoz-ban/backups/` 正常只保留两套备份：
 
-- 面板备份固定为 `panel-previous/`，仅在面板或名称配置发生变化时更新，保留上一版；旧版迁移来的备份原样保存。
-- 策略真正变更时才保存必要的前后文件、清单和独立恢复程序；已有项目策略的内容及可核对运行参数一致时跳过重复备份和重载，但安装及 APT 确认仍然显示。
-- 已有旧版完整配置快照不自动删除；卸载恢复仍依赖有效的最初备份及连续的策略变更链。不要手动删除链上的备份。
-- 修复、卸载及新诊断日志也统一写入集中目录。旧诊断日志不自动搬动。
+- `original/`：首次可验证的原始状态，保留最早策略备份中的完整 Fail2ban 配置快照（若存在），合并必要的恢复清单。首次安装前未曾备份的文件无法凭空恢复。原始配置不会被后续版本覆盖；恢复清单的当前状态校验会随策略变更更新。
+- `previous/`：上一次管理面板版本及升级前相关配置。成功更新时替换，不再按日期累积。同版本重复安装或仅修改名称/策略不会覆盖上一版本。首次安装尚无上一版时只存在 `original/`。
 
-查看备份：
+旧版目录先迁移，再于成功安装后验证策略备份链、合并恢复信息、保留最早完整配置，然后**删除被替代的旧策略备份和面板备份**。不是仅移动目录。最早的修复原文件也保存在 `original/repair-original/`（如有）。旧备份有缺失、冲突、无法校验或权限异常时不强制删除；安装失败或清理中断也可能暂时留下事务备份，需检查后处理。不会清理非本项目文件或封禁数据库。旧日期恢复命令在合并后不再适用，请使用固定路径。错误日志使用 `/var/lib/xiaoz-ban/last-error.log`。
 
 ```bash
 ls -lah /var/lib/xiaoz-ban/backups/
-du -sh /var/lib/xiaoz-ban/backups/
+du -sh /var/lib/xiaoz-ban/backups/*
 ```
 
 ## 手动更新
@@ -136,15 +134,15 @@ ban live
 
 安装时先显示计划并确认，再创建独立覆盖文件 `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local`（如选择延长全局保留时间，另写入 `/etc/fail2ban/fail2ban.d/zz-xiaoz-ban-history.local`）。先检查配置语法和合并结果，再定向重载 `sshd`，检查运行参数。如发现更高优先级配置覆盖或其他配置变化，会停止并尝试恢复。
 
-备份在 `/var/lib/xiaoz-ban/backups/ban-policy-backup-日期时间/`，仅保存本次改动的覆盖文件前后内容、校验清单及恢复程序，不再反复复制整个 `/etc/fail2ban`。安装结束显示实际恢复命令：
+首次策略恢复命令（原有 Fail2ban 的模式2，且成功整理备份后）：
 
 ```bash
-ls -dt /var/lib/xiaoz-ban/backups/ban-policy-backup-*/
-# 将下方路径换为安装时显示的真实备份目录
-python3 /var/lib/xiaoz-ban/backups/ban-policy-backup-具体时间/restore.py
+python3 /var/lib/xiaoz-ban/backups/original/restore.py
 ```
 
-恢复需要确认，仅恢复该次管理覆盖文件及该次修改的全局保留参数；若文件已经被后续修改，拒绝直接覆盖。恢复会定向重启 sshd Jail（不是 sshd 服务），可能短暂影响防火墙封禁；不回滚数据库，不保证恢复已经变化的封禁期限或已清理的历史。保留 SSH 会话和服务商控制台。全新安装没有原有 Fail2ban 配置可恢复。
+恢复需要确认，仅还原项目策略覆盖文件及本项目修改的全局保留参数；若文件已经被后续手动修改，拒绝直接覆盖。恢复会定向重启 sshd Jail（不是 sshd 服务），可能短暂影响防火墙封禁；不回滚数据库。全新安装没有原有 Fail2ban 策略可恢复，使用主菜单2卸载。
+
+上一版本面板可以在确认文件来源和内容后从 `previous/ban` 恢复；`previous/panel.json` 是对应名称配置，其他配置快照及摘要见 `previous/snapshot.json`（旧版迁移备份可能没有此清单）。不要整目录覆盖 `/etc/fail2ban`。上一版本面板恢复与首次策略恢复是两个不同操作。
 
 ## 文件位置
 
@@ -157,8 +155,8 @@ python3 /var/lib/xiaoz-ban/backups/ban-policy-backup-具体时间/restore.py
 | `/etc/fail2ban/filter.d/sshd.local` | 新安装采用 systemd 后端时的日志匹配配置 |
 | `/etc/fail2ban/jail.d/zz-xiaoz-ban-policy.local` | 模式2 SSH 策略覆盖 |
 | `/etc/fail2ban/fail2ban.d/zz-xiaoz-ban-history.local` | 模式2可选全局历史保留覆盖 |
-| `/var/lib/xiaoz-ban/backups/ban-policy-backup-*` | 模式2原配置与恢复程序 |
-| `/var/lib/xiaoz-ban/backups/panel-previous/` | 已有面板及配置备份（若存在） |
+| `/var/lib/xiaoz-ban/backups/original/` | 首次原配置与恢复程序 |
+| `/var/lib/xiaoz-ban/backups/previous/` | 上一版本面板与相关配置（若存在） |
 
 ## 问题反馈
 

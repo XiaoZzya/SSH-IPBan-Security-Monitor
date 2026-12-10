@@ -1,5 +1,5 @@
 #!/bin/bash
-# XiaoZ Ban Security Monitor v1.0.6 - standalone installer
+# XiaoZ Ban Security Monitor v1.0.7 - standalone installer
 set -euo pipefail
 umask 077
 if [ "$(id -u)" != 0 ]; then echo "请以 root 执行" >&2; exit 1; fi
@@ -8,11 +8,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cat > "$work/ban.py" <<'XIAOZ_BAN_PANEL_PY'
 #!/usr/bin/python3
-# XiaoZ Ban Security Monitor v1.0.6
+# XiaoZ Ban Security Monitor v1.0.7
 import argparse, collections, datetime as dt, gzip, glob, ipaddress, json, os, re, shutil, socket, sqlite3, subprocess, sys, time, unicodedata
 from pathlib import Path
 
-VERSION='1.0.6'
+VERSION='1.0.7'
 CONF=Path('/etc/xiaoz-ban/panel.json')
 F2B='fail2ban-client'
 COLOR='NO_COLOR' not in os.environ and (sys.stdout.isatty() or os.environ.get('FORCE_COLOR')=='1')
@@ -361,7 +361,7 @@ def choose(jails,j):
     if len(jails)==1: return jails[0]
     raise RuntimeError('请明确指定 Jail：'+', '.join(jails))
 def help_text():
-    print('''Ban Security Monitor v1.0.6
+    print('''Ban Security Monitor v1.0.7
   ban                     完整中文面板
   ban live                自适应实时监控（5秒刷新）
   ban history             安装前原始认证日志统计（SSH / PVE Web）
@@ -536,7 +536,7 @@ def main():
         try: default=json.loads(CONF.read_text()).get('name') or default
         except (ValueError,OSError): pass
     print('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-    print('  XiaoZ · Ban Security Monitor v1.0.6')
+    print('  XiaoZ · Ban Security Monitor v1.0.7')
     print('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
     print('系统：'+release.get('PRETTY_NAME','Linux'))
     print('\n◆ 请选择操作')
@@ -629,7 +629,7 @@ def main():
         if not policy.confirm_install(yes): return
         validate_apt(pkgs)
         # Stage the disabled jail before package installation, because package scripts may start Fail2ban.
-        text='''# Managed by XiaoZ Ban installer v1.0.6
+        text='''# Managed by XiaoZ Ban installer v1.0.7
 [sshd]
 enabled = false
 filter = sshd[mode=normal,publickey=any]
@@ -735,6 +735,9 @@ _COLOR = sys.stdout.isatty() and os.environ.get('TERM') != 'dumb' and 'NO_COLOR'
 _IP = re.compile(r'(?<![\w.])(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?:/\d{1,3})?|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]+(?:/\d{1,3})?)(?![\w.])')
 def paint(s, code): return '\033['+code+'m'+str(s)+'\033[0m' if _COLOR else str(s)
 def highlight(line):
+    # Ordinary numbered menus use the terminal's default style.
+    if line in ('◆ 请选择操作', '◆ 请选择安装模式', '请输入 1、2 或 0。') or re.match(r'^\s*\[[012]\] ',line):
+        return line
     # Do not color ordinary timestamps as IPv6 addresses.
     if re.search(r'安装完成|卸载成功|配置格式修复成功|服务恢复成功|推荐 SSH 策略已应用',line): code='1;32'
     elif re.search(r'错误|失败|停止|拒绝|ERROR|Traceback',line,re.I) and not re.search(r'失败阈值|失败计数阈值',line): code='1;31'
@@ -757,6 +760,7 @@ def notice(*args,**kwargs):
     sep=kwargs.pop('sep',' '); value=sep.join(map(str,args))
     builtins.print('\n'.join(highlight(l) for l in value.split('\n')),**kwargs)
 def prompt(s):
+    if s.startswith('请输入选项 [1/2/0]'): return s
     # Readline uses SOH/STX to delimit nonprinting escape sequences.
     return '\001\033[1;33m\002'+s+'\001\033[0m\002' if _COLOR else s
 print=notice
@@ -959,9 +963,9 @@ def apply(ask,yes,ports):
     print('  已有 Fail2ban：备份原配置并应用推荐策略，不重复安装软件。')
     print('  可选刷新 APT 索引（不升级系统）；不修改其他 Jail，将定向重载 sshd。')
     if not confirm_install(yes): return None
-    text=f'''{TAG} v1.0.6\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
+    text=f'''{TAG} v1.0.7\n[sshd]\nmaxretry = 5\nfindtime = 24h\nbantime = 10m\nbantime.increment = true\nbantime.factor = 1\nbantime.multipliers = {MULT}\nbantime.maxtime = 365d\nbantime.rndtime = 0\nbantime.overalljails = false\nignoreself = true\nignoreip = {' '.join(whitelist)}\n'''
     changes={SSH:text.encode()}
-    if new_purge is not None: changes[DB]=(TAG+' v1.0.6\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
+    if new_purge is not None: changes[DB]=(TAG+' v1.0.7\n[Definition]\ndbpurgeage = '+str(new_purge)+'\n').encode()
     # Ignore only the managed version-comment when detecting an unchanged policy.
     old=read(SSH)
     if new_purge is None and old is not None and old.startswith(TAG.encode()) and old.splitlines()[1:]==changes[SSH].splitlines()[1:]:

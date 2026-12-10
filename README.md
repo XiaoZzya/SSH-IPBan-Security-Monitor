@@ -2,7 +2,7 @@
 
 基于 Fail2ban 的轻量级中文 Linux 安全监控及 IP 封禁管理工具。
 
-当前版本：**v1.0.6（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
+当前版本：**v1.0.7（预发布测试版）**。使用 Bash 和 Python 3，无独立 Web 面板。
 
 ## 功能
 
@@ -45,7 +45,7 @@ sha256sum -c SHA256SUMS && bash -n install-ban.sh && bash install-ban.sh
 
 失败时展示 `BEGIN BAN ERROR` / `END BAN ERROR` 之间的诊断，并尽可能保存到 `/var/lib/xiaoz-ban/backups/ban-error-*.log`（权限 600）。复制给维护者前请脱敏。修复前原文件备份在 `/var/lib/xiaoz-ban/backups/ban-repair-backup-*/`。
 
-终端使用青色标记 IP/CIDR 与标题、黄色标记重要参数和确认提示、绿色标记成功、红色标记故障；`NO_COLOR=1` 可关闭安装器颜色。所有既有安装确认默认值不变。所有 Y/N 确认均不区分大小写，接受 Y/y、N/n、yes/no；无效输入重新提示。
+主菜单和安装模式数字选项及输入提示使用终端默认颜色。其他内容使用青色标记 IP/CIDR 与标题、黄色标记重要参数和确认提示、绿色标记成功、红色标记故障；`NO_COLOR=1` 可关闭安装器颜色。所有既有安装确认默认值不变。所有 Y/N 确认均不区分大小写，接受 Y/y、N/n、yes/no；无效输入重新提示。
 
 ## 卸载与恢复
 
